@@ -1512,6 +1512,61 @@ router.delete("/api/offers/:id", async (req, res) => {
     }
 });
 
+// GET internal agent note for a player
+router.get("/api/admin/player-notes", async (req, res) => {
+    try {
+        const { playerName, guildId } = req.query;
+        if (!playerName) return res.status(400).json({ error: "Missing playerName." });
+
+        let query = supabase
+            .from("player_notes")
+            .select("*")
+            .ilike("player_name", String(playerName).trim())
+            .maybeSingle();
+
+        if (guildId) query = query.eq("guild_id", String(guildId).trim());
+
+        const { data, error } = await query;
+        if (error) throw error;
+
+        return res.json({ success: true, note: data || null });
+    } catch (err) {
+        console.error("❌ [SERVER] Error fetching player note:", err);
+        return res.status(500).json({ error: "Failed to fetch player note." });
+    }
+});
+
+// POST save/update internal agent note for a player
+router.post("/api/admin/player-notes", async (req, res) => {
+    try {
+        const { playerName, guildId, note, updatedBy } = req.body;
+        if (!playerName || !guildId) {
+            return res.status(400).json({ error: "Missing playerName or guildId." });
+        }
+
+        const cleanName = String(playerName).trim();
+        const payload = {
+            guild_id: String(guildId).trim(),
+            player_name: cleanName,
+            note: String(note || ""),
+            updated_by: updatedBy || "Agent",
+            updated_at: new Date().toISOString()
+        };
+
+        const { data, error } = await supabase
+            .from("player_notes")
+            .upsert(payload, { onConflict: "guild_id,player_name" })
+            .select()
+            .single();
+
+        if (error) throw error;
+        return res.json({ success: true, note: data });
+    } catch (err) {
+        console.error("❌ [SERVER] Error saving player note:", err);
+        return res.status(500).json({ error: "Failed to save player note." });
+    }
+});
+
 
 function getDiscordClient(req) {
     if (req?.app?.get("discordClient")) return req.app.get("discordClient");

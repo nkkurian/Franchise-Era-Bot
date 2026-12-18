@@ -269,12 +269,18 @@ function renderGroupedOffers(offersToRender) {
             const formattedTime = formatDate(rawTimestamp);
             const years = bid.years || bid.length || 1;
 
+            // Unread / Needs Reply indicator if latest history entry is from TEAM
+            const history = Array.isArray(bid.history) ? bid.history : [];
+            const lastEvent = history.length > 0 ? history[history.length - 1] : null;
+            const needsReply = lastEvent && lastEvent.role === "TEAM";
+
             html += `
                 <tr data-offer-id="${escapeHtml(bidId)}" class="offer-row border-b border-slate-800/40 cursor-pointer transition-colors ${isTopOffer ? 'bg-amber-950/20 ring-1 ring-amber-500/40' : isSelected ? 'bg-cyan-950/40 ring-1 ring-cyan-500/50' : 'hover:bg-slate-800/30'} ${status !== 'PENDING' ? 'opacity-60 bg-slate-950/40' : ''} text-sm text-slate-300">
                     <td class="pl-6 pr-4 py-2.5 text-xs text-slate-400 font-mono">${escapeHtml(formattedTime)}</td>
                     <td class="px-4 py-2.5 font-medium flex items-center gap-1.5">
                         ${isTopOffer ? '<span class="text-xs text-amber-400 font-bold" title="Flagged Top Offer">⭐</span>' : ''}
                         <span>${escapeHtml(teamName)}</span>
+                        ${needsReply ? `<span class="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-[10px] font-bold text-purple-300" title="New team message or revision">●</span>` : ''}
                     </td>
                     <td class="px-4 py-2.5 text-slate-400">${escapeHtml(playerName)}</td>
                     <td class="px-4 py-2.5 font-mono text-emerald-400 font-bold">${formatCurrency(bid.aav)}</td>
@@ -302,6 +308,8 @@ function renderGroupedOffers(offersToRender) {
             renderGroupedOffers(offersToRender);
         });
     });
+
+    updateNotificationInbox();
 }
 
 function closeCompareOffersModal() {
@@ -434,7 +442,82 @@ function openCompareOffersModal(playerName) {
         }).join("");
     }
 
+    loadComparePlayerNote(playerName, sorted[0]?.guild_id || "");
+
     modal.classList.remove("hidden");
+}
+
+let activeComparePlayer = { name: "", guildId: "" };
+
+async function loadComparePlayerNote(playerName, guildId) {
+    activeComparePlayer = { name: playerName, guildId: guildId || "" };
+    const input = $("comparePlayerNoteInput");
+    const meta = $("compareNoteMeta");
+    if (input) input.value = "";
+    if (meta) meta.textContent = "Loading...";
+
+    try {
+        const params = new URLSearchParams({ playerName });
+        if (guildId) params.set("guildId", guildId);
+
+        const res = await fetch(`/api/admin/player-notes?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || "Failed to load note");
+
+        if (data.note) {
+            if (input) input.value = data.note.note || "";
+            if (meta) {
+                const when = data.note.updated_at
+                    ? new Date(data.note.updated_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                    : "";
+                meta.textContent = `Last saved by ${data.note.updated_by || "Agent"}${when ? ` • ${when}` : ""}`;
+            }
+        } else if (meta) {
+            meta.textContent = "No notes saved yet";
+        }
+    } catch (err) {
+        if (meta) meta.textContent = "Could not load note";
+    }
+}
+
+async function saveComparePlayerNote() {
+    const input = $("comparePlayerNoteInput");
+    const meta = $("compareNoteMeta");
+    const btn = $("saveCompareNoteBtn");
+    if (!input || !activeComparePlayer.name) return;
+
+    const session = typeof getStoredUserSession === "function" ? getStoredUserSession() : null;
+    const guildId = activeComparePlayer.guildId || session?.guildId || "";
+    const updatedBy = session?.username || session?.discordName || "Agent";
+
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Saving...";
+    }
+
+    try {
+        const res = await fetch("/api/admin/player-notes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                playerName: activeComparePlayer.name,
+                guildId,
+                note: input.value,
+                updatedBy
+            })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || "Save failed");
+
+        if (meta) meta.textContent = `Saved just now by ${updatedBy}`;
+    } catch (err) {
+        if (meta) meta.textContent = `Error: ${err.message}`;
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = "Save Note";
+        }
+    }
 }
 
 function compareOpenMessage(offerId) {
@@ -2065,6 +2148,100 @@ async function runAutoAssignAgents() {
         }
     }
 }
+
+function toggleNotificationInbox() {
+    const dropdown = $("notificationInboxDropdown");
+    if (!dropdown) return;
+    dropdown.classList.toggle("hidden");
+}
+
+function closeNotificationInbox() {
+    $("notificationInboxDropdown")?.classList.add("hidden");
+}
+
+function updateNotificationInbox() {
+    const badge = $("notificationBellBadge");
+    const countLabel = $("notificationInboxCount");
+    const list = $("notificationInboxList");
+    if (!badge || !list) return;
+
+    const visible = typeof getVisibleMasterOffers === "function" ? getVisibleMasterOffers(offers) : offers;
+    const unread = (visible || [])
+        .map(offer => {
+            const history = Array.isArray(offer.history) ? offer.history : [];
+            const lastEvent = history.length > 0 ? history[history.length - 1] : null;
+            if (!lastEvent || lastEvent.role !== "TEAM") return null;
+            return { offer, lastEvent };
+        })
+        .filter(Boolean)
+        .sort((a, b) => new Date(b.lastEvent.at || 0) - new Date(a.lastEvent.at || 0));
+
+    if (unread.length > 0) {
+        badge.textContent = unread.length > 99 ? "99+" : String(unread.length);
+        badge.classList.remove("hidden");
+    } else {
+        badge.classList.add("hidden");
+    }
+
+    if (countLabel) {
+        countLabel.textContent = `${unread.length} unread`;
+    }
+
+    if (unread.length === 0) {
+        list.innerHTML = `<p class="p-4 text-center text-slate-500 italic">You're all caught up!</p>`;
+        return;
+    }
+
+    list.innerHTML = unread.map(({ offer, lastEvent }) => {
+        const bidId = String(getOfferId(offer));
+        const player = offer.player_name || offer.to_player || "Unknown Player";
+        const team = offer.team_name || offer.from_team || "Team";
+        const timeStr = lastEvent.at
+            ? new Date(lastEvent.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+            : "";
+
+        return `
+            <button type="button" onclick="openOfferFromNotification('${escapeHtml(bidId)}')"
+                class="w-full text-left px-4 py-3 hover:bg-slate-800/70 transition-colors space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-cyan-300 truncate">${escapeHtml(player)}</span>
+                    <span class="text-[10px] text-slate-500 whitespace-nowrap">${escapeHtml(timeStr)}</span>
+                </div>
+                <div class="text-[11px] text-purple-300 font-semibold">
+                    ${escapeHtml(team)} <span class="text-slate-500 font-normal">(${escapeHtml(lastEvent.type || "UPDATE")})</span>
+                </div>
+                <p class="text-[11px] text-slate-300 line-clamp-2">${escapeHtml(lastEvent.text || "")}</p>
+            </button>
+        `;
+    }).join("");
+}
+
+function openOfferFromNotification(offerId) {
+    const offer = offers.find(o => String(getOfferId(o)) === String(offerId));
+    closeNotificationInbox();
+    if (!offer) return;
+
+    // 1. Switch to the Master Offers Log tab if we're on another view
+    $("nav-master-log")?.click();
+
+    // 2. Select the offer & re-render the table
+    selectOffer(offer);
+    renderGroupedOffers(offers);
+
+    // 3. Scroll the selected offer row into view
+    setTimeout(() => {
+        const row = document.querySelector(`.offer-row[data-offer-id="${CSS.escape(String(offerId))}"]`);
+        row?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 50);
+}
+
+// Close dropdown when clicking outside the bell wrapper
+document.addEventListener("click", (e) => {
+    const wrapper = $("notificationBellWrapper");
+    if (wrapper && !wrapper.contains(e.target)) {
+        closeNotificationInbox();
+    }
+});
 
 
 
