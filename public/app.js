@@ -1,4 +1,5 @@
 // State
+// This is the front end file mainly, not including the HTML
 let offers = [];
 let cachedLeagueTeams = [];
 let isLeagueFaOpen = true;
@@ -107,6 +108,9 @@ function setText(id, value) {
 
 function statusBadge(status) {
     const normalized = String(status || "PENDING").toUpperCase();
+    if (normalized === "TOP_OFFER") {
+        return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-yellow-500/15 text-yellow-400 border border-yellow-500/30">⭐ TOP OFFER</span>`;
+    }
     const styles = {
         ACCEPTED: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
         DECLINED: "bg-rose-500/10 text-rose-400 border-rose-500/20",
@@ -235,12 +239,19 @@ function renderGroupedOffers(offersToRender) {
             return valB - valA;
         });
 
-        // Player Header Line
+        // Player Header Line (clickable to compare all offers)
         html += `
-            <tr class="bg-slate-800/80 font-semibold text-slate-200 border-t border-b border-slate-700">
+            <tr class="compare-player-row bg-slate-800/80 hover:bg-slate-800 font-semibold text-slate-200 border-t border-b border-slate-700 cursor-pointer transition-colors"
+                data-player="${escapeHtml(player)}"
+                title="Click to compare all offers for ${escapeHtml(player)}">
                 <td colspan="6" class="px-4 py-2 text-xs">
-                    Player Name: <span class="text-cyan-400 font-bold">${escapeHtml(player)}</span> 
-                    <span class="ml-2 text-slate-400 font-normal">(Bids: ${sortedBids.length})</span>
+                    <div class="flex items-center justify-between">
+                        <div>
+                            Player Name: <span class="text-cyan-400 font-bold underline decoration-cyan-500/40 underline-offset-2">${escapeHtml(player)}</span> 
+                            <span class="ml-2 text-slate-400 font-normal">(Bids: ${sortedBids.length})</span>
+                        </div>
+                        <span class="text-[10px] font-bold text-cyan-400/80 uppercase tracking-wider">⚖️ Compare</span>
+                    </div>
                 </td>
             </tr>
         `;
@@ -276,6 +287,13 @@ function renderGroupedOffers(offersToRender) {
 
     container.innerHTML = html;
 
+    container.querySelectorAll(".compare-player-row").forEach((row) => {
+        row.addEventListener("click", () => {
+            const playerName = row.getAttribute("data-player");
+            if (playerName) openCompareOffersModal(playerName);
+        });
+    });
+
     container.querySelectorAll(".offer-row").forEach((row) => {
         row.addEventListener("click", () => {
             const id = row.getAttribute("data-offer-id");
@@ -284,6 +302,159 @@ function renderGroupedOffers(offersToRender) {
             renderGroupedOffers(offersToRender);
         });
     });
+}
+
+function closeCompareOffersModal() {
+    $("compareOffersModal")?.classList.add("hidden");
+}
+
+function openCompareOffersModal(playerName) {
+    const modal = $("compareOffersModal");
+    const body = $("compareModalBody");
+    if (!modal || !body) return;
+
+    const target = String(playerName || "").trim().toLowerCase();
+    const playerBids = offers.filter(o => {
+        const p = String(o.player_name || o.to_player || o.player || "").trim().toLowerCase();
+        return p === target;
+    });
+
+    // Sort active/top offers first, then highest Total Value
+    const sorted = [...playerBids].sort((a, b) => {
+        const stA = String(a.status || "PENDING").toUpperCase();
+        const stB = String(b.status || "PENDING").toUpperCase();
+        const activeA = ["PENDING", "TOP_OFFER"].includes(stA);
+        const activeB = ["PENDING", "TOP_OFFER"].includes(stB);
+        if (activeA && !activeB) return -1;
+        if (!activeA && activeB) return 1;
+
+        const totA = Number(a.total_value) || (Number(a.aav) * Number(a.years || a.length || 1)) || 0;
+        const totB = Number(b.total_value) || (Number(b.aav) * Number(b.years || b.length || 1)) || 0;
+        return totB - totA;
+    });
+
+    const maxAav = Math.max(0, ...sorted.map(b => Number(b.aav) || 0));
+    const maxTotal = Math.max(0, ...sorted.map(b => Number(b.total_value) || (Number(b.aav) * Number(b.years || b.length || 1)) || 0));
+
+    setText("compareModalPlayer", playerName);
+    setText("compareModalMeta", `${sorted.length} total bid${sorted.length === 1 ? "" : "s"}`);
+
+    if (sorted.length === 0) {
+        body.innerHTML = `<p class="text-slate-400 col-span-full text-center py-6">No offers found for ${escapeHtml(playerName)}.</p>`;
+    } else {
+        body.innerHTML = sorted.map(bid => {
+            const bidId = String(getOfferId(bid));
+            const team = bid.team_name || bid.from_team || bid.team || "Unknown Team";
+            const aav = Number(bid.aav) || 0;
+            const years = Number(bid.years || bid.length || 1);
+            const total = Number(bid.total_value) || (aav * years);
+            const status = String(bid.status || "PENDING").toUpperCase();
+            const isActionable = ["PENDING", "TOP_OFFER"].includes(status);
+            const isTopAav = maxAav > 0 && aav === maxAav;
+            const isTopTotal = maxTotal > 0 && total === maxTotal;
+
+            const history = Array.isArray(bid.history) ? bid.history : [];
+            const lastEvent = history.length > 0 ? history[history.length - 1] : null;
+            const lastEventHtml = lastEvent
+                ? `<div class="bg-slate-950 border border-slate-800/80 rounded-lg p-2 text-[11px]">
+                       <span class="font-bold text-purple-300">${escapeHtml(lastEvent.sender || "Update")}</span>
+                       <span class="text-slate-500">(${escapeHtml(lastEvent.type || "")})</span>
+                       <p class="text-slate-300 mt-0.5 line-clamp-2">${escapeHtml(lastEvent.text || "")}</p>
+                   </div>`
+                : `<p class="text-[11px] text-slate-500 italic">No messages yet.</p>`;
+
+            const badges = [];
+            if (isTopTotal) badges.push(`<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold">HIGHEST TOTAL</span>`);
+            if (isTopAav) badges.push(`<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 text-[9px] font-bold">HIGHEST AAV</span>`);
+
+            return `
+                <div class="bg-slate-950/70 border ${status === "TOP_OFFER" ? "border-amber-500/50" : "border-slate-800"} rounded-xl p-4 flex flex-col justify-between gap-3">
+                    <div class="space-y-3">
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <h4 class="font-bold text-white text-sm">${escapeHtml(team)}</h4>
+                                <div class="flex flex-wrap gap-1 mt-1">${badges.join("")}</div>
+                            </div>
+                            ${statusBadge(bid.status)}
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-2 bg-slate-900 border border-slate-800 rounded-lg p-2.5">
+                            <div>
+                                <span class="text-[10px] text-slate-400 block">AAV</span>
+                                <span class="font-mono font-bold text-emerald-400">${formatCurrency(aav)}</span>
+                            </div>
+                            <div>
+                                <span class="text-[10px] text-slate-400 block">Total (${years} yr${years === 1 ? "" : "s"})</span>
+                                <span class="font-mono font-bold text-white">${formatCurrency(total)}</span>
+                            </div>
+                        </div>
+
+                        ${(bid.bonuses || bid.notes) ? `
+                            <div class="text-[11px] text-slate-400">
+                                <span class="text-slate-500 font-semibold">Terms/Notes:</span>
+                                ${escapeHtml([bid.bonuses, bid.notes].filter(Boolean).join(" • "))}
+                            </div>
+                        ` : ""}
+
+                        ${lastEventHtml}
+                    </div>
+
+                    <div class="space-y-1.5 pt-2 border-t border-slate-800">
+                        ${isActionable ? `
+                            <button type="button" onclick="compareQuickAction('${escapeHtml(bidId)}', 'ACCEPTED')"
+                                    class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-1.5 rounded-lg text-[11px] transition-colors">
+                                Approve &amp; Sign
+                            </button>
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <button type="button" onclick="compareQuickAction('${escapeHtml(bidId)}', 'TOP_OFFER')"
+                                        class="bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/20 font-bold py-1.5 rounded-lg text-[11px] transition-colors">
+                                    ⭐ Top Offer
+                                </button>
+                                <button type="button" onclick="compareOpenMessage('${escapeHtml(bidId)}')"
+                                        class="bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-cyan-500/20 font-bold py-1.5 rounded-lg text-[11px] transition-colors">
+                                    💬 Message
+                                </button>
+                            </div>
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <button type="button" onclick="compareQuickAction('${escapeHtml(bidId)}', 'DECLINED')"
+                                        class="bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-800/40 font-bold py-1.5 rounded-lg text-[11px] transition-colors">
+                                    Decline
+                                </button>
+                                <button type="button" onclick="compareQuickAction('${escapeHtml(bidId)}', 'EXPIRED')"
+                                        class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-1.5 rounded-lg text-[11px] transition-colors">
+                                    Expire
+                                </button>
+                            </div>
+                        ` : `
+                            <p class="text-center text-[11px] text-slate-500 py-1">No actions available (${escapeHtml(status)})</p>
+                        `}
+                    </div>
+                </div>
+            `;
+        }).join("");
+    }
+
+    modal.classList.remove("hidden");
+}
+
+function compareOpenMessage(offerId) {
+    const offer = offers.find(o => String(getOfferId(o)) === String(offerId));
+    if (!offer) return;
+    closeCompareOffersModal();
+    selectOffer(offer);
+    $("btn-message-team")?.click();
+}
+
+function compareQuickAction(offerId, action) {
+    const offer = offers.find(o => String(getOfferId(o)) === String(offerId));
+    if (!offer) return;
+    closeCompareOffersModal();
+    selectOffer(offer);
+
+    if (action === "ACCEPTED") $("btn-approve")?.click();
+    else if (action === "DECLINED") $("btn-reject")?.click();
+    else if (action === "EXPIRED") $("btn-expire")?.click();
+    else if (action === "TOP_OFFER") $("btn-top-offers")?.click();
 }
 
 // DOM Element References
@@ -495,6 +666,33 @@ function selectOffer(offer) {
             '<span id="audit-status-badge" '
         );
     }
+
+    const historyBox = $("audit-history");
+    if (historyBox) {
+        const events = Array.isArray(selectedOffer.history) ? selectedOffer.history : [];
+        if (events.length === 0) {
+            historyBox.innerHTML = `<p class="text-slate-500 italic">No messages or revisions yet.</p>`;
+        } else {
+            historyBox.innerHTML = events.map(ev => {
+                const isTeam = ev.role === "TEAM";
+                const borderClass = isTeam ? "border-l-2 border-purple-400 bg-purple-500/5" : "border-l-2 border-cyan-400 bg-cyan-500/5";
+                const senderClass = isTeam ? "text-purple-300" : "text-cyan-300";
+                const timeStr = ev.at
+                    ? new Date(ev.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                    : "";
+                return `
+                    <div class="p-2 rounded ${borderClass}">
+                        <div class="flex items-center justify-between gap-2 mb-0.5">
+                            <span class="font-bold ${senderClass}">${escapeHtml(ev.sender || "System")} <span class="text-[10px] text-slate-400 font-normal">(${escapeHtml(ev.type || "UPDATE")})</span></span>
+                            <span class="text-[10px] text-slate-500 whitespace-nowrap">${escapeHtml(timeStr)}</span>
+                        </div>
+                        <p class="text-slate-200 leading-snug">${escapeHtml(ev.text || "")}</p>
+                    </div>
+                `;
+            }).join("");
+            historyBox.scrollTop = historyBox.scrollHeight;
+        }
+    }
 }
 
 // API Calls
@@ -515,52 +713,6 @@ async function loadOffers() {
     }
 }
 
-async function updateStatus(status) {
-    console.log("------------------------------------------");
-    console.log("📌 [CLIENT] 1. updateStatus triggered with status:", status);
-    console.log("📌 [CLIENT] 2. Selected offer state:", selectedOffer);
-
-    if (!selectedOffer) {
-        console.warn("⚠️ [CLIENT] No selectedOffer defined!");
-        alert("Please select an offer from the log table first.");
-        return;
-    }
-
-    const offerId = getOfferId(selectedOffer);
-    console.log("📌 [CLIENT] 3. Resolved Offer ID:", offerId);
-
-    const payload = {
-        offerId: offerId,
-        action: status,
-        commissionerName: "Commissioner"
-    };
-
-    console.log("📌 [CLIENT] 4. Sending POST /api/admin/bids/action with body:", payload);
-
-    try {
-        const response = await fetch("/api/admin/bids/action", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-        });
-
-        console.log("📌 [CLIENT] 5. HTTP Response status:", response.status, response.statusText);
-
-        const result = await response.json();
-        console.log("📌 [CLIENT] 6. Response payload received:", result);
-
-        if (result.success) {
-            console.log("✅ [CLIENT] Action completed successfully!");
-            await loadOffers();
-        } else {
-            console.error("❌ [CLIENT] Backend returned error:", result.error);
-            alert("Error: " + (result.error || "Failed to update offer"));
-        }
-    } catch (err) {
-        console.error("❌ [CLIENT] Fetch request failed completely:", err);
-        alert("Network error updating bid status.");
-    }
-}
 
 function showLoadError(error) {
     const tbody = $("offers-table-body");
@@ -669,12 +821,29 @@ function showLoadError(error) {
             if (textArea) {
                 textArea.value = "";
                 textArea.placeholder = cfg.placeholder;
+                textArea.required = (mode === "MESSAGE");
             }
 
             const submitBtn = document.querySelector("#messageTeamForm button[type='submit']");
             if (submitBtn) {
                 submitBtn.disabled = false;
                 submitBtn.innerHTML = cfg.submitHtml;
+            }
+
+            const silentBtn = document.getElementById("silentSubmitBtn");
+            if (silentBtn) {
+                silentBtn.disabled = false;
+                if (mode === "TOP_OFFERS") {
+                    silentBtn.textContent = isAlreadyTopOffer
+                        ? "Remove Top Offer (No Alert)"
+                        : "Mark Top Offer (No Alert)";
+                    silentBtn.classList.remove("hidden");
+                } else if (mode === "EXPIRE") {
+                    silentBtn.textContent = "Expire Bid (No Alert)";
+                    silentBtn.classList.remove("hidden");
+                } else {
+                    silentBtn.classList.add("hidden");
+                }
             }
 
             document.getElementById("messageTeamModal")?.classList.remove("hidden");
@@ -698,59 +867,117 @@ function showLoadError(error) {
         document.getElementById("cancelMsgBtn")?.addEventListener("click", closeActionMessageModal);
 
         // Unified Modal Form Submission
+    async function executeModalAction(skipDiscordAlert = false) {
+    if (!selectedOffer || !pendingModalAction) return;
+
+    const rawMessage = document.getElementById("msgModalText").value.trim();
+    const player = selectedOffer.player_name || selectedOffer.to_player || "Player";
+    const offerId = getOfferId(selectedOffer);
+    const { statusAction, toggleTopOffer, submitHtml, placeholder } = pendingModalAction;
+
+    // Determine unified action type
+    const actionType = statusAction
+        ? statusAction
+        : (toggleTopOffer ? "TOP_OFFER" : "MESSAGE");
+
+    if (!skipDiscordAlert && actionType === "MESSAGE" && !rawMessage) {
+        alert("Please enter a message to send a direct alert.");
+        return;
+    }
+
+    const messageText = rawMessage || (
+        toggleTopOffer
+            ? (topOfferIds.has(String(offerId))
+                ? `Update on ${player}: Another franchise has moved ahead with a higher offer.`
+                : `You are now a top offer for ${player}.`)
+            : placeholder
+    );
+
+    const agentUsername =
+        selectedOffer.agent_username ||
+        selectedOffer.assigned_agent ||
+        selectedOffer.agent_name ||
+        selectedOffer.agent ||
+        document.querySelector("#agentAssignmentName, [data-agent-username]")?.textContent?.trim() ||
+        Array.from(document.querySelectorAll("div, span, p")).find(el => el.children.length === 0 && /^@[a-zA-Z0-9_.-]+$/.test(el.textContent.trim()))?.textContent.trim() ||
+        "Agent";
+
+    const submitBtn = document.querySelector("#messageTeamForm button[type='submit']");
+    const silentBtn = document.getElementById("silentSubmitBtn");
+
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        if (!skipDiscordAlert) submitBtn.textContent = "Sending...";
+    }
+    if (silentBtn) {
+        silentBtn.disabled = true;
+        if (skipDiscordAlert) silentBtn.textContent = "Updating...";
+    }
+
+    try {
+        // Single unified API call handles DB status + public log + team channel alert
+        const response = await fetch("/api/admin/bids/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                offerId: offerId,
+                action: actionType,
+                message: messageText,
+                commissionerName: agentUsername,
+                silent: skipDiscordAlert
+            })
+        });
+
+        const data = await response.json();
+        if (!response.ok || data?.error) {
+            throw new Error(data?.error || data?.message || "Failed to process action.");
+        }
+
+        // Refresh UI state
+        if (statusAction) {
+            await loadOffers();
+        }
+        if (toggleTopOffer) {
+            const bidId = String(offerId);
+            if (topOfferIds.has(bidId)) {
+                topOfferIds.delete(bidId);
+            } else {
+                topOfferIds.add(bidId);
+            }
+            renderGroupedOffers(offers);
+        }
+
+        const activeBtn = skipDiscordAlert ? silentBtn : submitBtn;
+        if (activeBtn) {
+            activeBtn.textContent = skipDiscordAlert ? "Updated! ✅" : "Sent! ✅";
+        }
+
+        setTimeout(() => {
+            document.getElementById("msgModalText").value = "";
+            closeActionMessageModal();
+        }, 600);
+
+    } catch (err) {
+        console.error("Action error:", err);
+        alert(err.message || "Failed to complete action.");
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = submitHtml;
+        }
+        if (silentBtn) {
+            silentBtn.disabled = false;
+        }
+    }
+}
+        // Primary Submit (With Discord Alert)
         document.getElementById("messageTeamForm")?.addEventListener("submit", async (e) => {
             e.preventDefault();
+            await executeModalAction(false);
+        });
 
-            const messageText = document.getElementById("msgModalText").value.trim();
-            if (!messageText || !selectedOffer || !pendingModalAction) return;
-
-            const offerId = getOfferId(selectedOffer);
-            const { statusAction, toggleTopOffer, submitHtml } = pendingModalAction;
-
-            const submitBtn = e.target.querySelector("button[type='submit']");
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.textContent = "Sending...";
-            }
-
-            try {
-                // 1. Run status update if Approve / Decline / Expire was clicked
-                if (statusAction) {
-                    await updateStatus(statusAction);
-                }
-
-                // 2. Toggle Top Offer star in the table if Top Offers was clicked
-                if (toggleTopOffer) {
-                    const bidId = String(offerId);
-                    if (topOfferIds.has(bidId)) {
-                        topOfferIds.delete(bidId);
-                    } else {
-                        topOfferIds.add(bidId);
-                    }
-                    renderGroupedOffers(offers);
-                }
-
-                // 3. Send the custom message to the team's Discord channel
-                const response = await fetch("/api/admin/bids/message", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        offerId: offerId,
-                        message: messageText,
-                        commissionerName: "Commissioner"
-                    })
-                });
-
-                const data = await response.json();
-
-            } catch (err) {
-                console.error("Action/Message error:", err);
-                showLoadError(err);
-                if (submitBtn) {
-                    submitBtn.disabled = false;
-                    submitBtn.innerHTML = submitHtml;
-                }
-            }
+        // Secondary Submit (Silent / No Discord Alert)
+        document.getElementById("silentSubmitBtn")?.addEventListener("click", async () => {
+            await executeModalAction(true);
         });
 
     try {
@@ -1318,7 +1545,7 @@ async function renderMyTeamFa() {
         const metaText = [offer.bonuses, offer.notes].filter(Boolean).join(" • ") || "—";
 
         const statusUpper = String(offer.status || "PENDING").toUpperCase();
-        const isPending = statusUpper === "PENDING";
+        const isPending = ["PENDING", "TOP_OFFER"].includes(statusUpper);
         const offerId = getOfferId(offer);
         const playerName = offer.to_player || "Unknown";
 

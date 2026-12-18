@@ -9,6 +9,7 @@ const {
     StringSelectMenuBuilder
 } = require("discord.js");
 const { recordBidInSheet, fetchTeamBids, fetchTotalBidsCount, removeBid } = require("./bidsService.js");
+const { notifyTeamResponse } = require("../discordNotifier");
 /**
  * Render the main FA Hub view inside the Franchise Portal
  */
@@ -503,11 +504,95 @@ async function handleWithdrawBid(interaction, supabase) {
     }
 }
 
+async function handleBidResponseButton(interaction, supabase) {
+    const isRevise = interaction.customId.startsWith("revise_bid_");
+    const offerId = interaction.customId.replace(/^(revise|reply)_bid_/, "");
+
+    const { data: offer } = await supabase.from("contract_offers").select("*").eq("id", offerId).maybeSingle();
+    if (!offer || !["PENDING", "TOP_OFFER"].includes(String(offer.status || "PENDING").toUpperCase())) {
+        return await interaction.reply({ content: "❌ This offer is no longer open for responses.", flags: [64] });
+    }
+
+    if (isRevise) {
+        const modal = new ModalBuilder()
+            .setCustomId(`submit_revise_${offerId}`)
+            .setTitle(`Revise Offer: ${offer.to_player}`.slice(0, 45))
+            .addComponents(
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder().setCustomId("aav").setLabel("New AAV ($)").setStyle(TextInputStyle.Short).setValue(String(offer.aav || "")).setRequired(true)
+                ),
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder().setCustomId("years").setLabel("Years (1-5)").setStyle(TextInputStyle.Short).setValue(String(offer.years || "1")).setRequired(true)
+                ),
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder().setCustomId("bonuses").setLabel("Guaranteed / Bonuses (Optional)").setStyle(TextInputStyle.Short).setValue(String(offer.bonuses || "")).setRequired(false)
+                ),
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder().setCustomId("notes").setLabel("Pitch / Note to Agent (Optional)").setStyle(TextInputStyle.Paragraph).setRequired(false)
+                )
+            );
+        return await interaction.showModal(modal);
+    } else {
+        const modal = new ModalBuilder()
+            .setCustomId(`submit_reply_${offerId}`)
+            .setTitle(`Reply to Agent: ${offer.to_player}`.slice(0, 45))
+            .addComponents(
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder().setCustomId("reply_message").setLabel("Your Message to the Agent").setStyle(TextInputStyle.Paragraph).setPlaceholder("Type your reply here...").setRequired(true)
+                )
+            );
+        return await interaction.showModal(modal);
+    }
+}
+
+async function handleBidResponseModal(interaction, supabase) {
+    await interaction.deferReply({ flags: [64] });
+    const isRevise = interaction.customId.startsWith("submit_revise_");
+    const offerId = interaction.customId.replace(/^submit_(revise|reply)_/, "");
+
+    const { data: existing } = await supabase.from("contract_offers").select("*").eq("id", offerId).maybeSingle();
+    if (!existing) return await interaction.editReply("❌ Offer not found.");
+
+    if (isRevise) {
+        const parsedAav = Number(interaction.fields.getTextInputValue("aav").replace(/[^0-9.]/g, ""));
+        const parsedYears = parseInt(interaction.fields.getTextInputValue("years"), 10) || 1;
+        const bonuses = interaction.fields.getTextInputValue("bonuses").trim();
+        const notes = interaction.fields.getTextInputValue("notes").trim();
+
+        if (!Number.isFinite(parsedAav) || parsedAav <= 0) {
+            return await interaction.editReply("❌ Please enter a valid AAV amount greater than $0.");
+        }
+
+        const updatePayload = {
+            aav: parsedAav,
+            years: parsedYears,
+            status: "PENDING",
+            updated_at: new Date(),
+            notes: notes || existing.notes
+        };
+        if ("bonuses" in existing) updatePayload.bonuses = bonuses || existing.bonuses;
+
+        const { data: updated, error } = await supabase.from("contract_offers").update(updatePayload).eq("id", offerId).select().single();
+        if (error) return await interaction.editReply("❌ Failed to revise offer.");
+
+        await notifyTeamResponse(interaction.client, supabase, updated, "REVISED", notes);
+        return await interaction.editReply("✅ Revised offer submitted! Your team channel and the agent have been notified.");
+    } else {
+        const replyMessage = interaction.fields.getTextInputValue("reply_message").trim();
+        await supabase.from("contract_offers").update({ updated_at: new Date() }).eq("id", offerId);
+
+        await notifyTeamResponse(interaction.client, supabase, existing, "TEAM_REPLY", replyMessage);
+        return await interaction.editReply("✅ Reply sent to the agent!");
+    }
+}
+
 // Export named functions cleanly
 module.exports = {
     showFAHub,
     showBidModal,
     handleBidSubmission,
     showMyBids,
-    handleWithdrawBid
+    handleWithdrawBid, 
+    handleBidResponseButton, 
+    handleBidResponseModal
 };

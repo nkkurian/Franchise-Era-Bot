@@ -837,6 +837,9 @@ if (interaction.customId === "setup_confirm_save_roles") {
 
     if (interaction.isModalSubmit()) {
         const { customId } = interaction;
+        if (customId.startsWith("submit_revise_") || customId.startsWith("submit_reply_")) {
+            return await faEngine.handleBidResponseModal(interaction, supabase);
+        }
 
         if (interaction.customId === "setup_vault_pass_modal") {
             try {
@@ -1052,6 +1055,9 @@ if (interaction.customId === "setup_confirm_save_roles") {
                 new ActionRowBuilder().addComponents(voteInput),
             );
             return await interaction.showModal(modal);
+        }
+        if (customId.startsWith("revise_bid_") || customId.startsWith("reply_bid_")) {
+            return await faEngine.handleBidResponseButton(interaction, supabase);
         }
 
         if (customId === "setup_vault_config_btn") {

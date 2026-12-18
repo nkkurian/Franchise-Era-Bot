@@ -704,7 +704,7 @@ router.get("/auth/discord/callback*", async (req, res) => {
                 const hostHeader = (req.get('x-forwarded-host') || req.get('host') || "").split(',')[0].trim();
                 const cleanHost = hostHeader.replace(/:5000$/, '');
                 const protocol = req.get('x-forwarded-proto') || 'https';
-                const redirectUri = `${protocol}://${cleanHost}/auth/discord/callback`;
+                const redirectUri = process.env.DISCORD_REDIRECT_URI || `${protocol}://${cleanHost}/auth/discord/callback`;
 
                 // 1. Exchange OAuth Code for Access Token
                 const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
@@ -943,92 +943,124 @@ router.get("/api/team-financials", async (req, res) => {
 });
 
 router.post("/api/admin/bids/action", async (req, res) => {
-    console.log("\n==========================================");
-    console.log("🚀 [SERVER] Incoming POST /api/admin/bids/action");
-    console.log("🚀 [SERVER] Request Body:", req.body);
-
     try {
-        const { offerId, action, commissionerName } = req.body;
+        const { offerId, action, message, commissionerName, silent } = req.body;
         const discordClient = req.app.get("discordClient");
 
-        console.log("🚀 [SERVER] Check discordClient attached to Express:", !!discordClient);
-        if (discordClient) {
-            console.log("🚀 [SERVER] discordClient status:", discordClient.ws?.status);
-        }
-
         if (!offerId || !action) {
-            console.warn("⚠️ [SERVER] Missing offerId or action in request body.");
             return res.status(400).json({ error: "Missing offerId or action." });
         }
 
         // 1. Fetch offer details
-        console.log(`🚀 [SERVER] Querying Supabase contract_offers for ID: ${offerId}`);
         const { data: offer, error: fetchErr } = await supabase
-            .from('contract_offers')
-            .select('*')
-            .eq('id', offerId)
+            .from("contract_offers")
+            .select("*")
+            .eq("id", offerId)
             .single();
 
         if (fetchErr || !offer) {
-            console.error("❌ [SERVER] Error fetching offer from Supabase:", fetchErr);
             return res.status(404).json({ error: "Offer not found." });
         }
-        console.log(`🚀 [SERVER] Found offer for player: ${offer.to_player}, guild_id: ${offer.guild_id}`);
 
-        // 2. Update status in database
-        console.log(`🚀 [SERVER] Updating Supabase status to: ${action}`);
+        const senderName =
+            (commissionerName && commissionerName !== "Commissioner" && commissionerName !== "Agent" ? commissionerName : null) ||
+            offer.agent_assigned ||
+            "Agent";
+
+        const isStatusChange = ["ACCEPTED", "DECLINED", "EXPIRED"].includes(action);
+
+        // 2. Append to history + update status in Supabase
+        const currentHistory = Array.isArray(offer.history) ? offer.history : [];
+        const historyEntry = {
+            sender: senderName,
+            role: "AGENT",
+            type: action,
+            text: message || `Status updated to ${action}`,
+            at: new Date().toISOString()
+        };
+
+        const updatePayload = {
+            history: [...currentHistory, historyEntry],
+            updated_at: new Date()
+        };
+        if (isStatusChange || action === "TOP_OFFER") {
+            updatePayload.status = action;
+        }
+
         const { error: updateErr } = await supabase
-            .from('contract_offers')
-            .update({ status: action, updated_at: new Date() })
-            .eq('id', offerId);
+            .from("contract_offers")
+            .update(updatePayload)
+            .eq("id", offerId);
 
-        if (updateErr) {
-            console.error("❌ [SERVER] Error updating status in Supabase:", updateErr);
-            throw updateErr;
-        }
+        if (updateErr) throw updateErr;
 
-        // 3. Get channel ID from league_configs
-        console.log(`🚀 [SERVER] Querying league_configs for guild_id: ${offer.guild_id}`);
-        const { data: leagueConfig, error: configErr } = await supabase
-            .from('league_configs')
-            .select('log_channel_id')
-            .eq('guild_id', offer.guild_id)
-            .single();
-
-        if (configErr) {
-            console.warn("⚠️ [SERVER] Could not fetch league_config:", configErr.message);
-        }
-
-        const channelId = leagueConfig?.log_channel_id; 
-        console.log("🚀 [SERVER] Resolved Target Channel ID:", channelId);
-
-        // 4. Send embed via Discord Bot
-        if (!discordClient) {
-            console.error("❌ [SERVER] SKIPPING DISCORD: discordClient is not defined on app!");
-        } else if (!channelId) {
-            console.error("❌ [SERVER] SKIPPING DISCORD: No channel ID found in league_configs or .env!");
-        } else {
-            console.log("🚀 [SERVER] Dispatching to sendBidStatusEmbed...");
-            await sendBidStatusEmbed(discordClient, channelId, offer, action, commissionerName || "Commissioner");
-        }
-
-        // 5. Expire competing pending bids
-        if (action === 'ACCEPTED' || action === 'SIGNED') {
-            console.log(`🚀 [SERVER] Expiring competing bids for player: ${offer.to_player}`);
+        // Expire competing pending bids on acceptance
+        if (action === "ACCEPTED" || action === "SIGNED") {
             await supabase
-                .from('contract_offers')
-                .update({ status: 'OUTBID' })
-                .ilike('to_player', offer.to_player)
-                .eq('guild_id', offer.guild_id)
-                .eq('status', 'PENDING');
+                .from("contract_offers")
+                .update({ status: "OUTBID" })
+                .ilike("to_player", offer.to_player)
+                .eq("guild_id", offer.guild_id)
+                .eq("status", "PENDING");
         }
 
-        console.log("🚀 [SERVER] Action processed successfully.");
-        console.log("==========================================\n");
+        // 3. Dispatch Discord notifications (unless silent mode is enabled)
+        if (!silent && discordClient) {
+            const { data: leagueConfig } = await supabase
+                .from("league_configs")
+                .select("log_channel_id, sleeper_team_channels, sleeper_team_roles")
+                .eq("guild_id", offer.guild_id)
+                .single();
+
+            const logChannelId = leagueConfig?.log_channel_id;
+
+            // 3a. Public League Log Channel (only for actual status changes)
+            if (isStatusChange && logChannelId) {
+                await sendBidStatusEmbed(discordClient, logChannelId, offer, action, senderName, message || "", false);
+            }
+
+            // 3b. Private Team Channel Alert (same styled embed for all non-silent actions)
+            let teamChannelId = null;
+            const targetTeamName = (offer.from_team || "").trim().toLowerCase();
+
+            if (leagueConfig?.sleeper_team_channels) {
+                for (const entry of Object.values(leagueConfig.sleeper_team_channels)) {
+                    if (entry?.teamName?.trim().toLowerCase() === targetTeamName) {
+                        teamChannelId = entry.channelId;
+                        break;
+                    }
+                }
+            }
+
+            const destinationChannelId = teamChannelId || (!isStatusChange ? logChannelId : null);
+            let teamRoleId = null;
+            if (leagueConfig?.sleeper_team_roles) {
+                for (const entry of Object.values(leagueConfig.sleeper_team_roles)) {
+                    if (entry?.teamName?.trim().toLowerCase() === targetTeamName) {
+                        teamRoleId = entry.roleId;
+                        break;
+                    }
+                }
+            }
+
+            if (destinationChannelId && String(destinationChannelId) !== String(isStatusChange ? logChannelId : "")) {
+                await sendBidStatusEmbed(
+                    discordClient,
+                    destinationChannelId,
+                    offer,
+                    action,
+                    senderName,
+                    message || "",
+                    true,
+                    teamRoleId
+                );
+            }
+        }
+
         return res.json({ success: true, action, offerId });
 
     } catch (err) {
-        console.error("❌ [SERVER] Unhandled Exception in Admin Action Route:", err);
+        console.error("❌ [SERVER] Error in /api/admin/bids/action:", err);
         return res.status(500).json({ error: "Failed to process bid action." });
     }
 });
@@ -1084,8 +1116,16 @@ router.post("/api/admin/bids/message", async (req, res) => {
         }
 
         // 5. Send message via Discord Bot client
+        // 5. Send message via Discord Bot client
         if (discordClient && targetChannelId) {
-            const success = await sendDirectTeamAlert(discordClient, targetChannelId, offer, message, commissionerName || "Commissioner");
+            const senderName =
+                (commissionerName && commissionerName !== "Commissioner" ? commissionerName : null) ||
+                offer.agent_username ||
+                offer.assigned_agent ||
+                offer.agent ||
+                "Agent";
+
+            const success = await sendDirectTeamAlert(discordClient, targetChannelId, offer, message, senderName);
             if (success) {
                 return res.json({ success: true, channelId: targetChannelId });
             }
@@ -1347,6 +1387,7 @@ router.post("/api/league/fa-settings", async (req, res) => {
     }
 });
 
+
 // PATCH /api/offers/:id — Revise a PENDING offer
 router.patch("/api/offers/:id", async (req, res) => {
     try {
@@ -1379,7 +1420,8 @@ router.patch("/api/offers/:id", async (req, res) => {
             return res.status(403).json({ error: "You can only revise your own team's offers." });
         }
 
-        if (String(existing.status || "PENDING").toUpperCase() !== "PENDING") {
+        const currentStatus = String(existing.status || "PENDING").toUpperCase();
+        if (!["PENDING", "TOP_OFFER"].includes(currentStatus)) {
             return res.status(400).json({ error: `Cannot revise an offer that is already ${existing.status}.` });
         }
 
@@ -1393,6 +1435,8 @@ router.patch("/api/offers/:id", async (req, res) => {
         const updatePayload = {
             aav: parsedAav,
             years: parsedYears,
+            status: "PENDING",
+            updated_at: new Date(),
             notes: notes !== undefined ? String(notes).trim() : existing.notes
         };
 
@@ -1412,6 +1456,8 @@ router.patch("/api/offers/:id", async (req, res) => {
             return res.status(500).json({ error: "Failed to revise offer." });
         }
 
+        const { notifyTeamResponse } = require("../utils/discordNotifier");
+        await notifyTeamResponse(getDiscordClient(req), supabase, updated, "REVISED", notes);
         return res.json({ success: true, offer: updated });
     } catch (err) {
         console.error("❌ Exception revising offer:", err);
@@ -1444,8 +1490,9 @@ router.delete("/api/offers/:id", async (req, res) => {
             return res.status(403).json({ error: "You can only withdraw your own team's offers." });
         }
 
-        if (String(existing.status || "PENDING").toUpperCase() !== "PENDING") {
-            return res.status(400).json({ error: `Cannot withdraw an offer that is already ${existing.status}.` });
+        const currentStatus = String(existing.status || "PENDING").toUpperCase();
+        if (!["PENDING", "TOP_OFFER"].includes(currentStatus)) {
+            return res.status(400).json({ error: `Cannot revise an offer that is already ${existing.status}.` });
         }
 
         const { error: deleteErr } = await supabase

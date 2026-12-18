@@ -42,6 +42,23 @@ class BaseChannel extends Base {
      * @type {Snowflake}
      */
     this.id = data.id;
+
+    /**
+     * The computed permissions of the user who invoked the interaction in this channel, including overwrites.
+     * <info>This is only present on channels received through an interaction's resolved data.</info>
+     *
+     * @type {?Readonly<PermissionsBitField>}
+     */
+    this.permissions ??= null;
+
+    /**
+     * The computed permissions of the application in this channel, including overwrites.
+     * <info>This is only present on channels received through an interaction's resolved data, and only when the
+     * application's bot user is in the guild.</info>
+     *
+     * @type {?Readonly<PermissionsBitField>}
+     */
+    this.appPermissions ??= null;
   }
 
   /**

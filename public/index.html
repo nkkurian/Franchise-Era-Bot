@@ -221,6 +221,14 @@
                                 No custom requirements or notes submitted.
                             </p>
                         </div>
+
+                        <!-- Negotiation History / Message Thread -->
+                        <div class="bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs space-y-2">
+                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Negotiation History</span>
+                            <div id="audit-history" class="space-y-2 max-h-48 overflow-y-auto pr-1 text-xs">
+                                <p class="text-slate-500 italic">No messages or revisions yet.</p>
+                            </div>
+                        </div>
     
                         <div class="space-y-2 border-t border-slate-800 pt-4">
                             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">Admin Actions</span>
@@ -680,6 +688,9 @@
                             <button type="button" id="cancelMsgBtn" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold px-4 py-2 rounded-lg transition-colors">
                                 Cancel
                             </button>
+                            <button type="button" id="silentSubmitBtn" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold px-4 py-2 rounded-lg transition-colors">
+                                Mark Top Offer (No Alert)
+                            </button>
                             <button type="submit" class="bg-cyan-600 hover:bg-cyan-500 text-white font-bold px-4 py-2 rounded-lg transition-colors flex items-center gap-1.5">
                                 <span>Send Discord Alert</span> 🚀
                             </button>
@@ -752,8 +763,34 @@
                     </form>
                 </div>
             </div>
-            
-    
+
+            <!-- Compare Offers Modal -->
+            <div id="compareOffersModal" class="fixed inset-0 z-50 hidden bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-5xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+                    <!-- Header -->
+                    <div class="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-950/50">
+                        <div>
+                            <span class="text-[10px] uppercase font-bold text-cyan-400 tracking-wider">Side-by-Side Comparison</span>
+                            <h3 id="compareModalPlayer" class="text-lg font-black text-white mt-0.5">Player Name</h3>
+                            <p id="compareModalMeta" class="text-xs text-slate-400">0 bids</p>
+                        </div>
+                        <button type="button" onclick="closeCompareOffersModal()" class="text-slate-400 hover:text-white text-2xl leading-none px-2">&times;</button>
+                    </div>
+
+                    <!-- Cards Grid -->
+                    <div id="compareModalBody" class="p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+                        <!-- Dynamically populated by openCompareOffersModal() -->
+                    </div>
+
+                    <!-- Footer -->
+                    <div class="flex justify-end px-6 py-3 border-t border-slate-800 bg-slate-950/50">
+                        <button type="button" onclick="closeCompareOffersModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition-colors">
+                            Close
+                        </button>
+                    </div>
+                </div>
+            </div>
+
         </main>
     
         <script src="app.js"></script>
