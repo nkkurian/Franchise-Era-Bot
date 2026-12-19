@@ -732,6 +732,10 @@ client.on("interactionCreate", async (interaction) => {
                 "setup_vault_config_btn",   
                 "setup_select_audit_ping_role",
                 "setup_vault_pass_modal",
+                "nav_main",
+                "nav_sheets",
+                "nav_team",
+                "nav_discord",
             ].includes(interaction.customId);
 
 if (isSetupComponent) {
